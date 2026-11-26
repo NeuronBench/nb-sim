@@ -64,6 +64,37 @@ pub struct Canvas {
     /// A label per frame (a digit's class, say), for readouts.
     #[serde(default)]
     pub labels: Vec<u32>,
+    /// Sliders under the canvas that change its current at once, without
+    /// reloading the scene.
+    #[serde(default)]
+    pub knobs: CanvasKnobs,
+}
+
+/// Live sliders of a canvas: cell (column, row) injects
+/// `max_uamps_per_square_cm * (gain * value + offset + tilt * column / (width - 1))`.
+/// A knob left out stays at its neutral value (gain 1, offset 0, tilt 0).
+/// Their settings are kept across reloads along with the painting.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CanvasKnobs {
+    /// Multiplies the painted values (a brightness, say).
+    #[serde(default)]
+    pub gain: Option<Knob>,
+    /// Added to every cell (a uniform background).
+    #[serde(default)]
+    pub offset: Option<Knob>,
+    /// Added in proportion to the column: 0 at the left edge, the knob's
+    /// value at the right edge (a gradient across the grid).
+    #[serde(default)]
+    pub tilt: Option<Knob>,
+}
+
+/// A slider: its label, range and starting value.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Knob {
+    pub label: String,
+    pub min: f32,
+    pub max: f32,
+    pub initial: f32,
 }
 
 /// An ONNX model that reads simulation state and drives the simulation.
@@ -109,7 +140,8 @@ pub enum ModelInput {
     /// for recurrent state such as a GRU's hidden state: `h0` in, `hn` out.
     /// The input must have a fixed shape.
     Feedback { output: String },
-    /// The cell values of the named canvas (its current frame).
+    /// The cell values of the named canvas (its current frame), as
+    /// painted: its knobs don't apply.
     Canvas { name: String },
 }
 

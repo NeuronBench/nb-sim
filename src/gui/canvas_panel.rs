@@ -70,10 +70,17 @@ pub fn run_canvas_panel(
                         canvas.values = initial;
                     }
                 });
+                // Live knobs: they change the current without a reload.
+                let knobs = canvas.spec.knobs.clone();
+                for (knob, setting) in [(&knobs.gain, &mut canvas.gain), (&knobs.offset, &mut canvas.offset), (&knobs.tilt, &mut canvas.tilt)] {
+                    if let Some(k) = knob {
+                        ui.add(egui::Slider::new(setting, k.min..=k.max).text(&k.label));
+                    }
+                }
                 ui.label(
                     egui::RichText::new(format!(
                         "Left-drag raises, right-drag lowers; 1 injects {} µA/cm²",
-                        canvas.spec.max_uamps_per_square_cm
+                        canvas.spec.max_uamps_per_square_cm * canvas.gain
                     ))
                     .small()
                     .weak(),

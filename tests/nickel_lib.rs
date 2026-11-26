@@ -270,3 +270,41 @@ fn onnx_mnist_neurons_demo_reads_the_painted_retina_and_drives_allen_cells() {
     }
     assert!(effects.currents.iter().filter(|(t, _)| (784..788).contains(&t.neuron)).any(|(_, c)| *c > 0.0));
 }
+
+#[test]
+fn retina_cnn_demo_wires_cones_horizontal_cells_and_bipolars_to_two_cnns() {
+    use nb_sim::serialize::{ModelInput, SegmentRef};
+
+    let scene = scene_from_linked(&link_blocking(&lib("demos/retina_cnn.ncl")).unwrap(), &[]).unwrap();
+    // Cones, horizontal cells, ON bipolars, ON ganglion cells, two digit rows.
+    assert_eq!(scene.neurons.len(), 784 + 196 + 784 + 196 + 20);
+    // Synapses index each one-segment neuron's list, so segment 0.
+    assert!(scene.synapses.iter().all(|s| s.pre_segment == 0 && s.post_segment == 0));
+    // Each horizontal cell pools up to 5x5 cones and feeds back onto them.
+    let to_hc = scene.synapses.iter().filter(|s| (784..980).contains(&s.post_neuron)).count();
+    let from_hc = scene.synapses.iter().filter(|s| (784..980).contains(&s.pre_neuron)).count();
+    assert_eq!(to_hc, from_hc);
+    assert!((196 * 9..=196 * 25).contains(&to_hc), "{to_hc}");
+    // The cone -> ON bipolar receptor opens as glutamate falls.
+    let cone_to_bipolar = scene.synapses.iter().find(|s| s.post_neuron == 980).unwrap();
+    assert_eq!(cone_to_bipolar.pre_neuron, 0);
+    assert!(cone_to_bipolar.synapse_membranes.postsynaptic_receptors[0].neurotransmitter_sensitivity.slope < 0.0);
+
+    // One CNN reads the cones, the other the bipolars; light hyperpolarizes
+    // cones, so the cone reading is scaled by a negative factor.
+    let reads = |m: usize| match &scene.models[m].inputs[0] {
+        ModelInput::Voltages { taps, scale, .. } => (taps[0], *scale),
+        other => panic!("{other:?}"),
+    };
+    let (cone_tap, cone_scale) = reads(0);
+    let (bipolar_tap, bipolar_scale) = reads(1);
+    assert_eq!(cone_tap, SegmentRef { neuron: 0, segment: 1 });
+    assert_eq!(bipolar_tap, SegmentRef { neuron: 980, segment: 1 });
+    assert!(cone_scale < 0.0 && bipolar_scale > 0.0);
+    assert!(scene.canvases[0].max_uamps_per_square_cm < 0.0);
+    // The lighting is live on the canvas, not a parameter that reloads.
+    let knobs = &scene.canvases[0].knobs;
+    assert!(knobs.gain.is_some() && knobs.offset.is_some() && knobs.tilt.is_some());
+    let params = read_params(&link_blocking(&lib("demos/retina_cnn.ncl")).unwrap()).unwrap();
+    assert!(params.iter().all(|p| !["brightness", "background", "gradient"].contains(&p.name.as_str())));
+}

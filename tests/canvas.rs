@@ -15,6 +15,7 @@ fn canvas(name: &str, width: u32, height: u32, initial: Vec<f32>) -> Canvas {
         frames: vec![],
         frame_sec: 0.0,
         labels: vec![],
+        knobs: Default::default(),
     }
 }
 
@@ -89,4 +90,28 @@ fn frames_stream_in_order_and_cycle() {
     c.advance(0.31);
     assert_eq!(c.label("digits"), Some((0, 7)), "cycles");
     assert_eq!(c.label_of("digits", 2), Some(9));
+}
+
+#[test]
+fn knobs_scale_offset_and_tilt_the_current_and_survive_reloads() {
+    use nb_sim::serialize::{CanvasKnobs, Knob};
+    let knob = |initial: f32| Some(Knob { label: "k".into(), min: -2.0, max: 2.0, initial });
+    let mut spec = canvas("light", 3, 1, vec![1.0, 0.0, 0.5]);
+    spec.knobs = CanvasKnobs { gain: knob(2.0), offset: knob(0.25), tilt: knob(1.0) };
+    let mut c = SceneCanvases::default();
+    c.load(&[spec.clone()]);
+    let currents = |c: &SceneCanvases| c.currents().map(|(_, i)| i).collect::<Vec<_>>();
+    // 10 µA/cm² * (2 v + 0.25 + x), x = 0, 0.5, 1 across the columns.
+    assert_eq!(currents(&c), vec![22.5, 7.5, 22.5]);
+
+    // Moved live, then kept across a reload of the same canvas.
+    c.canvases[0].gain = 0.0;
+    c.load(&[spec.clone()]);
+    assert_eq!(currents(&c), vec![2.5, 7.5, 12.5]);
+
+    // A knob the scene drops goes back to neutral; a narrower range clamps.
+    spec.knobs = CanvasKnobs { gain: None, offset: Some(Knob { label: "k".into(), min: 0.0, max: 0.1, initial: 0.0 }), tilt: None };
+    c.load(&[spec]);
+    let s = &c.canvases[0];
+    assert_eq!((s.gain, s.offset, s.tilt), (1.0, 0.1, 0.0));
 }
