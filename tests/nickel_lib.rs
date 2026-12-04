@@ -355,3 +355,34 @@ fn seizure_control_demo_stimulates_on_a_storm_only_while_the_controller_is_conne
     let after: Vec<f32> = (0..2000).map(|_| stim(&mut instance, true, &|_| -92.0)).collect();
     assert!(after[200] > 10.0 && after[1999] < 1.0, "{} {}", after[200], after[1999]);
 }
+
+#[test]
+fn twin_fit_demo_scales_the_twin_from_the_patient_voltage() {
+    use nb_sim::onnx::coupling::{ModelInstance, Step};
+    use nb_sim::serialize::SegmentRef;
+
+    let path = lib("demos/twin_fit.ncl");
+    let linked = link_blocking(&path).unwrap();
+    let scene = scene_from_linked(&linked, &[Override::number("params.hidden_na", 0.6)]).unwrap();
+    // Patient, twin and default cell; only the patient's Na density moved.
+    assert_eq!(scene.neurons.len(), 3);
+    let na = |n: usize| scene.neurons[n].neuron.membranes[0].membrane_channels[0].siemens_per_square_cm;
+    assert!((na(0) - 0.6 * na(2)).abs() < 1e-6 && na(1) == na(2), "{} {} {}", na(0), na(1), na(2));
+
+    let model = &scene.models[0];
+    let bytes = std::fs::read(nb_nickel::resolve_path(&path, &model.url)).unwrap();
+    let program = std::sync::Arc::new(nb_sim::onnx::Program::from_bytes(&bytes, Default::default()).unwrap());
+    let mut instance = ModelInstance::bind(program, model.clone()).unwrap();
+    // A crude spike train every 10 ms (one run is 0.5 ms), for 2 s.
+    let mut last = None;
+    for run in 0..4000 {
+        let v = if run % 20 < 2 { 40.0 } else { -70.0 + (run % 20) as f32 };
+        let sim = MapSim((0..3).map(|n| (SegmentRef { neuron: n, segment: 1 }, v)).collect());
+        let Step::Ran(effects) = instance.step(&sim).unwrap() else { panic!("not ready") };
+        last = Some(effects);
+    }
+    // Only the twin's Na (channel 0) and K (channel 1), within the model's clip.
+    let scales = last.unwrap().conductance_scales;
+    assert_eq!(scales.iter().map(|(t, c, _)| (t.neuron, *c)).collect::<Vec<_>>(), [(1, Some(0)), (1, Some(1))]);
+    assert!(scales.iter().all(|(.., f)| (0.3..=2.1).contains(f)), "{scales:?}");
+}
