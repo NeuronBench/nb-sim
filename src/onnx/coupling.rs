@@ -17,6 +17,8 @@ pub struct ModelInstance {
     feedback: Vec<Option<usize>>,
     /// For each `Feedback` input: the values for the next run.
     state: Vec<Vec<f32>>,
+    /// For each `Switch` or `Slider` input: its current setting.
+    controls: Vec<f32>,
 }
 
 /// Simulation state a model can read, and the targets it can write.
@@ -119,6 +121,9 @@ impl ModelInstance {
                     };
                     (len, None)
                 }
+                ModelInput::Slider { label, min, max, .. } if !(min <= max) => {
+                    return Err(format!("slider `{label}` has min {min} above max {max}"));
+                }
                 other => (input_len(other), None),
             };
             input_shapes.push(fit_shape(port, len)?);
@@ -151,7 +156,32 @@ impl ModelInstance {
             }
         }
 
-        Ok(ModelInstance { program, spec, input_shapes, feedback, state })
+        let controls = spec
+            .inputs
+            .iter()
+            .map(|input| match input {
+                ModelInput::Switch { initial, .. } => f32::from(u8::from(*initial)),
+                ModelInput::Slider { initial, min, max, .. } => initial.clamp(*min, *max),
+                _ => 0.0,
+            })
+            .collect();
+        Ok(ModelInstance { program, spec, input_shapes, feedback, state, controls })
+    }
+
+    /// The live setting of input `index`, a `Switch` (0 or 1) or a `Slider`.
+    pub fn control(&self, index: usize) -> f32 {
+        self.controls[index]
+    }
+
+    /// Change the live setting of input `index`: a `Switch` takes 1 for any
+    /// value above 0.5 and 0 otherwise, a `Slider` clamps to its range.
+    /// Other inputs ignore it.
+    pub fn set_control(&mut self, index: usize, value: f32) {
+        self.controls[index] = match &self.spec.inputs[index] {
+            ModelInput::Switch { .. } => f32::from(u8::from(value > 0.5)),
+            ModelInput::Slider { min, max, .. } => value.clamp(*min, *max),
+            _ => return,
+        };
     }
 
     /// Every segment this model reads or writes.
@@ -183,7 +213,9 @@ impl ModelInstance {
 
     fn evaluate(&mut self, sim: &impl SimState, trace: bool) -> Result<(Step, Vec<Activation>), String> {
         let mut inputs = Vec::with_capacity(self.spec.inputs.len());
-        for ((input, shape), state) in self.spec.inputs.iter().zip(&self.input_shapes).zip(&self.state) {
+        for (((input, shape), state), control) in
+            self.spec.inputs.iter().zip(&self.input_shapes).zip(&self.state).zip(&self.controls)
+        {
             let data = match input {
                 ModelInput::Voltages { taps, offset_mv, scale } => taps
                     .iter()
@@ -196,6 +228,7 @@ impl ModelInstance {
                 ModelInput::Time => vec![sim.time_sec()],
                 ModelInput::Constant { values } => values.clone(),
                 ModelInput::Feedback { .. } => state.clone(),
+                ModelInput::Switch { .. } | ModelInput::Slider { .. } => vec![*control],
                 ModelInput::Canvas { name } => {
                     let values = sim.canvas(name).ok_or_else(|| format!("the scene has no canvas `{name}`"))?;
                     let want: usize = shape.iter().product();
@@ -357,7 +390,7 @@ fn targets(output: &ModelOutput) -> Option<(&'static str, usize)> {
 fn input_len(input: &ModelInput) -> usize {
     match input {
         ModelInput::Voltages { taps, .. } => taps.len(),
-        ModelInput::Time => 1,
+        ModelInput::Time | ModelInput::Switch { .. } | ModelInput::Slider { .. } => 1,
         ModelInput::Constant { values } => values.len(),
         ModelInput::Feedback { .. } | ModelInput::Canvas { .. } => unreachable!("these sizes come from the input port"),
     }

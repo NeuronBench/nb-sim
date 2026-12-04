@@ -143,6 +143,12 @@ pub enum ModelInput {
     /// The cell values of the named canvas (its current frame), as
     /// painted: its knobs don't apply.
     Canvas { name: String },
+    /// A checkbox in the Models window, read live each run: 1 while ticked,
+    /// 0 while not. It keeps its setting when the scene reloads.
+    Switch { label: String, initial: bool },
+    /// A slider in the Models window, read live each run. It keeps its
+    /// setting when the scene reloads (clamped to the new range).
+    Slider { label: String, min: f32, max: f32, initial: f32 },
 }
 
 /// What a model output drives.

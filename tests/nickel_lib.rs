@@ -308,3 +308,50 @@ fn retina_cnn_demo_wires_cones_horizontal_cells_and_bipolars_to_two_cnns() {
     let params = read_params(&link_blocking(&lib("demos/retina_cnn.ncl")).unwrap()).unwrap();
     assert!(params.iter().all(|p| !["brightness", "background", "gradient"].contains(&p.name.as_str())));
 }
+
+#[test]
+fn seizure_control_demo_stimulates_on_a_storm_only_while_the_controller_is_connected() {
+    use nb_sim::onnx::coupling::{ModelInstance, Step};
+    use nb_sim::serialize::{ModelInput, SegmentRef};
+
+    let path = lib("demos/seizure_control.ncl");
+    let scene = scene_from_linked(&link_blocking(&path).unwrap(), &[]).unwrap();
+    // One network: 16 excitatory cells and 4 interneurons, and a canvas to
+    // stimulate the excitatory cells.
+    assert_eq!(scene.neurons.len(), 20);
+    assert_eq!(scene.models.len(), 1);
+    let names: Vec<&str> = scene.canvases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["stimulate"]);
+    let model = &scene.models[0];
+    let switch = model.inputs.iter().position(|i| matches!(i, ModelInput::Switch { initial: true, .. })).expect("a switch, on");
+    let bytes = std::fs::read(nb_nickel::resolve_path(&path, &model.url)).unwrap();
+    let program = std::sync::Arc::new(nb_sim::onnx::Program::from_bytes(&bytes, Default::default()).unwrap());
+    let mut instance = ModelInstance::bind(program, model.clone()).unwrap();
+
+    let stim = |instance: &mut ModelInstance, connected: bool, v: &dyn Fn(u32) -> f32| {
+        instance.set_control(switch, f32::from(u8::from(connected)));
+        let volts = (0..20).map(|n| (SegmentRef { neuron: n, segment: 1 }, v(n))).collect();
+        let Step::Ran(effects) = instance.step(&MapSim(volts)).unwrap() else { panic!("not ready") };
+        // Into the interneurons, neurons 16-19.
+        assert!(effects.currents.iter().all(|(t, _)| (16..20).contains(&t.neuron)), "{effects:?}");
+        effects.currents.iter().map(|c| c.1).fold(0.0, f32::max)
+    };
+    let storming = |run: usize| if run % 2 == 0 { 30.0 } else { -80.0 };
+    // At rest, including the very first run, nothing.
+    for _ in 0..20 {
+        assert!(stim(&mut instance, true, &|_| -92.0) < 1.0);
+    }
+    // Disconnected, a storm stimulates nothing.
+    for run in 0..40 {
+        assert!(stim(&mut instance, false, &|_| storming(run)) < 1e-3);
+    }
+    // Connected again mid-storm: a full burst.
+    let mut peak = 0.0f32;
+    for run in 0..40 {
+        peak = peak.max(stim(&mut instance, true, &|_| storming(run)));
+    }
+    assert!(peak > 0.9 * 80.0, "{peak}");
+    // Quiet again: the burst lingers (100 ms at 0.5 ms a run), then fades.
+    let after: Vec<f32> = (0..2000).map(|_| stim(&mut instance, true, &|_| -92.0)).collect();
+    assert!(after[200] > 10.0 && after[1999] < 1.0, "{} {}", after[200], after[1999]);
+}

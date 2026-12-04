@@ -398,3 +398,33 @@ fn hidden_taps_drive_segments_from_intermediate_values() {
     let err = model.step(&sim(-70.0, -40.0)).err().unwrap();
     assert!(err.contains("no segment 9 in neuron 9"), "{err}");
 }
+
+#[test]
+fn switch_and_slider_inputs_are_read_live_each_run() {
+    let mut spec = clamp_spec(vec![tap(0, 1), tap(1, 1)]);
+    spec.inputs[1] = ModelInput::Slider { label: "target".into(), min: -80.0, max: 0.0, initial: -50.0 };
+    spec.inputs[2] = ModelInput::Switch { label: "on".into(), initial: true };
+    let mut model = ModelInstance::bind(clamp_program(), spec).unwrap();
+    let at = |model: &mut ModelInstance| effects(model, &sim(-70.0, -70.0)).currents[0].1;
+
+    // Ticked: the switch reads 1, the clamp's gain.
+    assert_close(at(&mut model), 100.0 * (1.0f32 * (-50.0 - -70.0)).tanh());
+    model.set_control(1, -75.0);
+    assert_close(at(&mut model), 100.0 * (1.0f32 * (-75.0 - -70.0)).tanh());
+    // Out of range: clamped.
+    model.set_control(1, 50.0);
+    assert_eq!(model.control(1), 0.0);
+    // Unticked: gain 0, no current.
+    model.set_control(2, 0.0);
+    assert_eq!(at(&mut model), 0.0);
+    model.set_control(2, 0.7);
+    assert_eq!(model.control(2), 1.0);
+    // Not a control: ignored.
+    model.set_control(0, 3.0);
+    assert_eq!(model.control(0), 0.0);
+
+    let mut spec = clamp_spec(vec![tap(0, 1), tap(1, 1)]);
+    spec.inputs[1] = ModelInput::Slider { label: "backwards".into(), min: 1.0, max: 0.0, initial: 0.5 };
+    let err = ModelInstance::bind(clamp_program(), spec).err().unwrap();
+    assert!(err.contains("backwards"), "{err}");
+}

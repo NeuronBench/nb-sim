@@ -5,7 +5,9 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 
-use crate::onnx::plugin::SceneModels;
+use crate::onnx::coupling::ModelInstance;
+use crate::onnx::plugin::{ModelState, SceneModels};
+use crate::serialize::ModelInput;
 use crate::onnx::Activation;
 
 /// Cell edge in points: never smaller than `MIN_CELL` (values wrap onto more
@@ -27,25 +29,35 @@ const NEUTRAL: [f32; 3] = [52.0, 52.0, 58.0];
 const POSITIVE: [f32; 3] = [235.0, 95.0, 70.0];
 const NEGATIVE: [f32; 3] = [75.0, 140.0, 235.0];
 
-pub fn run_models_panel(mut contexts: EguiContexts, models: Res<SceneModels>, mut view: ResMut<crate::gui::model_view::ModelView>) {
+pub fn run_models_panel(mut contexts: EguiContexts, mut models: ResMut<SceneModels>, mut view: ResMut<crate::gui::model_view::ModelView>) {
     if models.slots.iter().all(|s| s.activations.is_empty()) {
         return;
     }
     let Ok(ctx) = contexts.ctx_mut() else { return };
+    // Folded, unless a model has a switch or slider to reach.
+    let has_controls = models.slots.iter().any(|s| match &s.state {
+        ModelState::Ready(instance) => instance.spec.inputs.iter().any(|i| crate::onnx::plugin::control_label(i).is_some()),
+        _ => false,
+    });
     egui::Window::new("Models")
-        .default_open(false)
+        .default_open(has_controls)
         .default_pos([380.0, 460.0])
         .default_width(340.0)
         .show(ctx, |ui| {
             ui.checkbox(&mut view.enabled, "Show in the 3D scene")
                 .on_hover_text("Each value as a slab of cubes behind the neurons; hover a cube to see its connections");
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-                for slot in models.slots.iter().filter(|s| !s.activations.is_empty()) {
-                    let name = slot.url.rsplit('/').next().unwrap_or(&slot.url);
+                // Only touching a control marks the models changed.
+                let models = models.bypass_change_detection();
+                for slot in models.slots.iter_mut().filter(|s| !s.activations.is_empty()) {
+                    let name = slot.url.rsplit('/').next().unwrap_or(&slot.url).to_string();
                     egui::CollapsingHeader::new(format!("{name} ({} runs)", slot.runs))
                         .id_salt(&slot.url)
                         .default_open(true)
                         .show(ui, |ui| {
+                            if let ModelState::Ready(instance) = &mut slot.state {
+                                controls(ui, instance);
+                            }
                             for activation in &slot.activations {
                                 layer(ui, activation);
                             }
@@ -58,6 +70,29 @@ pub fn run_models_panel(mut contexts: EguiContexts, models: Res<SceneModels>, mu
                     .weak(),
             );
         });
+}
+
+/// A checkbox per `Switch` input and a slider per `Slider` input, applied
+/// from the model's next run.
+fn controls(ui: &mut egui::Ui, instance: &mut ModelInstance) {
+    for i in 0..instance.spec.inputs.len() {
+        let mut value = instance.control(i);
+        let changed = match &instance.spec.inputs[i] {
+            ModelInput::Switch { label, .. } => {
+                let mut on = value > 0.5;
+                let changed = ui.checkbox(&mut on, label).changed();
+                value = f32::from(u8::from(on));
+                changed
+            }
+            ModelInput::Slider { label, min, max, .. } => {
+                ui.add(egui::Slider::new(&mut value, *min..=*max).text(label)).changed()
+            }
+            _ => false,
+        };
+        if changed {
+            instance.set_control(i, value);
+        }
+    }
 }
 
 fn layer(ui: &mut egui::Ui, activation: &Activation) {

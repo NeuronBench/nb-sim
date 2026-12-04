@@ -15,7 +15,7 @@ use crate::neuron::membrane::{Membrane, MembraneVoltage};
 use crate::neuron::segment::ecs::{ModelConductanceScale, ModelCurrent, SegmentAddress};
 use crate::onnx::coupling::{Effects, ModelInstance, SimState, Step};
 use crate::onnx::{Activation, Program};
-use crate::serialize::{SceneModel, SegmentRef};
+use crate::serialize::{ModelInput, SceneModel, SegmentRef};
 
 pub struct OnnxPlugin;
 
@@ -49,6 +49,9 @@ pub struct SceneModels {
     unspawned: u32,
     /// Skip one more run after a spawn, until its commands are applied.
     settling: bool,
+    /// Live `Switch` and `Slider` settings by model URL and label, so a
+    /// reload (a scene slider moved) keeps them.
+    controls: HashMap<(String, String), f32>,
 }
 
 enum Cached {
@@ -82,6 +85,14 @@ impl SceneModels {
     /// compiled models are reused unless `refetch`.
     pub fn load(&mut self, models: &[SceneModel], root: &str, refetch: bool, sender: &ModelFetchSender) {
         self.unspawned += 1;
+        for slot in &self.slots {
+            let ModelState::Ready(instance) = &slot.state else { continue };
+            for (i, input) in instance.spec.inputs.iter().enumerate() {
+                if let Some(label) = control_label(input) {
+                    self.controls.insert((slot.url.clone(), label.to_string()), instance.control(i));
+                }
+            }
+        }
         if refetch {
             self.cache.retain(|_, c| matches!(c, Cached::Pending));
         }
@@ -90,7 +101,7 @@ impl SceneModels {
             .map(|spec| {
                 let url = nb_nickel::resolve_path(root, &spec.url);
                 let state = match self.cache.get(&url) {
-                    Some(Cached::Ready(program)) => bind(program.clone(), spec.clone()),
+                    Some(Cached::Ready(program)) => bind(program.clone(), spec.clone(), &url, &self.controls),
                     Some(Cached::Failed(e)) => ModelState::Failed(e.clone()),
                     Some(Cached::Pending) => ModelState::Loading(spec.clone()),
                     None => {
@@ -120,7 +131,7 @@ impl SceneModels {
         for slot in self.slots.iter_mut().filter(|s| s.url == url) {
             if let ModelState::Loading(spec) = &slot.state {
                 slot.state = match &result {
-                    Ok(program) => bind(program.clone(), spec.clone()),
+                    Ok(program) => bind(program.clone(), spec.clone(), &url, &self.controls),
                     Err(e) => ModelState::Failed(e.clone()),
                 };
             }
@@ -133,10 +144,27 @@ impl SceneModels {
     }
 }
 
-fn bind(program: Arc<Program>, spec: SceneModel) -> ModelState {
-    let url = spec.url.clone();
+/// The label of a live control input.
+pub fn control_label(input: &ModelInput) -> Option<&str> {
+    match input {
+        ModelInput::Switch { label, .. } | ModelInput::Slider { label, .. } => Some(label),
+        _ => None,
+    }
+}
+
+/// Bind a model, restoring the live controls it had under `url`.
+fn bind(program: Arc<Program>, spec: SceneModel, url: &str, kept: &HashMap<(String, String), f32>) -> ModelState {
+    let url = url.to_string();
     match ModelInstance::bind(program, spec) {
-        Ok(instance) => ModelState::Ready(instance),
+        Ok(mut instance) => {
+            for i in 0..instance.spec.inputs.len() {
+                let Some(label) = control_label(&instance.spec.inputs[i]) else { continue };
+                if let Some(&value) = kept.get(&(url.clone(), label.to_string())) {
+                    instance.set_control(i, value);
+                }
+            }
+            ModelState::Ready(instance)
+        }
         Err(e) => {
             warn!("model {url}: {e}");
             ModelState::Failed(e)

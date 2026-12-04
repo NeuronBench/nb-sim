@@ -6730,7 +6730,6 @@ checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 [[package]]
 name = "nb-nickel"
 version = "0.1.0"
-source = "git+https://github.com/NeuronBench/nb-nickel?branch=main#5d5b6932f5731950847ed6190fc2618bd83d3d8f"
 dependencies = [
  "nickel-lang-core",
  "serde",
