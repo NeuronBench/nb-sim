@@ -439,3 +439,62 @@ fn thalamic_gate_demo_lets_arousal_close_the_k_leak_and_reticular_synapses() {
     assert_eq!(at(0.0), (1.0, 1.0), "asleep: both on");
     assert_eq!(at(0.25), (0.75, 0.75));
 }
+
+#[test]
+fn digits_transfer_demo_teaches_hidden_and_output_cells_with_target_rates() {
+    use nb_sim::onnx::coupling::{ModelInstance, SimState, Step};
+    use nb_sim::serialize::SegmentRef;
+
+    /// Every segment exists; the `digits` canvas shows one image.
+    struct Showing(Vec<f32>);
+    impl SimState for Showing {
+        fn voltage_mv(&self, _: SegmentRef) -> Option<f32> { Some(-64.0) }
+        fn time_sec(&self) -> f32 { 0.0 }
+        fn channel_count(&self, _: SegmentRef) -> Option<usize> { Some(4) }
+        fn has_synapse(&self, _: u32) -> bool { true }
+        fn canvas(&self, name: &str) -> Option<&[f32]> { (name == "digits").then_some(&self.0[..]) }
+    }
+
+    let path = lib("demos/digits_transfer.ncl");
+    let linked = link_blocking(&path).unwrap();
+    let scene = scene_from_linked(&linked, &[]).unwrap();
+    // 64 input cells and the always-on cell, their partners, 32 hidden cells
+    // and partners, 10 output cells.
+    assert_eq!(scene.neurons.len(), 65 + 65 + 32 + 32 + 10);
+    // Plastic excitation and inhibition into both layers, and the fixed
+    // synapses onto the partners.
+    assert_eq!(scene.synapses.len(), 2 * 65 * 32 + 2 * 33 * 10 + 65 + 32);
+    let plastic = scene.synapses.iter().filter(|s| s.synapse_membranes.supervised.as_ref().is_some_and(|p| p.learning_rate != 0.0)).count();
+    assert_eq!(plastic, 2 * 65 * 32 + 2 * 33 * 10);
+    let canvas = &scene.canvases[0];
+    assert_eq!((canvas.frames.len(), canvas.labels.len()), (300, 300));
+
+    let model = &scene.models[0];
+    let bytes = std::fs::read(nb_nickel::resolve_path(&path, &model.url)).unwrap();
+    let program = std::sync::Arc::new(nb_sim::onnx::Program::from_bytes(&bytes, Default::default()).unwrap());
+    let mut instance = ModelInstance::bind(program, model.clone()).unwrap();
+    let (first_hidden, first_digit) = (130, 194);
+    let mut right = 0;
+    for (frame, label) in canvas.frames.iter().zip(&canvas.labels).take(40) {
+        let Step::Ran(effects) = instance.step(&Showing(frame.clone())).unwrap() else { panic!("not ready") };
+        assert!(effects.currents.is_empty(), "the teacher injects nothing");
+        let rate = |neuron: u32| effects.target_rates.iter().find(|(t, _)| t.neuron == neuron).map(|t| t.1).unwrap();
+        // Hidden targets are binary: off or the full rate.
+        let hidden: Vec<f32> = (0..32).map(|h| rate(first_hidden + h)).collect();
+        assert!(hidden.iter().all(|r| *r < 1.0 || *r > 99.0), "{hidden:?}");
+        assert!(hidden.iter().any(|r| *r > 99.0) && hidden.iter().any(|r| *r < 1.0));
+        // One output cell is asked to fire: the ANN's answer.
+        let outputs: Vec<f32> = (0..10).map(|d| rate(first_digit + d)).collect();
+        let answer = outputs.iter().position(|r| *r > 90.0).expect("an answer");
+        assert!(outputs.iter().enumerate().all(|(d, r)| d == answer || *r < 10.0), "{outputs:?}");
+        right += usize::from(answer as u32 == *label);
+    }
+    assert!(right >= 39, "the teacher knows its training images: {right}/40");
+
+    // Without the teacher there is no model; the wave adds an interneuron
+    // per layer that inhibits every cell of it.
+    let alone = scene_from_linked(&linked, &[Override::number("params.teacher", 0.0), Override::number("params.wave", 1.0)]).unwrap();
+    assert!(alone.models.is_empty());
+    assert_eq!(alone.neurons.len(), scene.neurons.len() + 3);
+    assert_eq!(alone.synapses.len(), scene.synapses.len() + 65 + 32 + 10);
+}
