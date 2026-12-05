@@ -386,3 +386,56 @@ fn twin_fit_demo_scales_the_twin_from_the_patient_voltage() {
     assert_eq!(scales.iter().map(|(t, c, _)| (t.neuron, *c)).collect::<Vec<_>>(), [(1, Some(0)), (1, Some(1))]);
     assert!(scales.iter().all(|(.., f)| (0.3..=2.1).contains(f)), "{scales:?}");
 }
+
+#[test]
+fn thalamic_gate_demo_lets_arousal_close_the_k_leak_and_reticular_synapses() {
+    use nb_sim::onnx::coupling::{ModelInstance, Step};
+    use nb_sim::serialize::{ModelInput, SegmentRef};
+
+    let path = lib("demos/thalamic_gate.ncl");
+    let scene = scene_from_linked(&link_blocking(&path).unwrap(), &[]).unwrap();
+    // 784 relay cells, 784 cortical cells, a reticular cell, 10 digit cells.
+    assert_eq!(scene.neurons.len(), 2 * 784 + 1 + 10);
+    // The reticular synapses come first, then relay -> cortex.
+    assert_eq!(scene.synapses.len(), 2 * 784);
+    assert!(scene.synapses[..784].iter().all(|s| s.pre_neuron == 1568));
+    let load = |i: usize| {
+        let model = &scene.models[i];
+        let bytes = std::fs::read(nb_nickel::resolve_path(&path, &model.url)).unwrap();
+        let program = std::sync::Arc::new(nb_sim::onnx::Program::from_bytes(&bytes, Default::default()).unwrap());
+        ModelInstance::bind(program, model.clone()).unwrap()
+    };
+    let mut brain = load(0);
+    load(1); // the CNN binds to the cortical cells
+
+    assert!(matches!(&brain.spec.inputs[0], ModelInput::Slider { initial, .. } if *initial == 1.0));
+    /// Voltages, and the relay cells' seven channels.
+    struct Relay(MapSim);
+    impl nb_sim::onnx::coupling::SimState for Relay {
+        fn voltage_mv(&self, segment: SegmentRef) -> Option<f32> {
+            self.0.voltage_mv(segment)
+        }
+        fn time_sec(&self) -> f32 {
+            0.0
+        }
+        fn channel_count(&self, segment: SegmentRef) -> Option<usize> {
+            self.0.voltage_mv(segment).map(|_| if segment.neuron < 784 { 7 } else { 1 })
+        }
+        fn has_synapse(&self, index: u32) -> bool {
+            index < 2 * 784
+        }
+    }
+    let volts = Relay(MapSim((0..1579).map(|n| (SegmentRef { neuron: n, segment: 1 }, -70.0)).collect()));
+    let mut at = |arousal: f32| {
+        brain.set_control(0, arousal);
+        let Step::Ran(effects) = brain.step(&volts).unwrap() else { panic!("not ready") };
+        // Every relay cell's K+ leak (channel 4), every reticular synapse.
+        assert_eq!(effects.conductance_scales.len(), 784);
+        assert!(effects.conductance_scales.iter().all(|(t, c, _)| t.neuron < 784 && *c == Some(4)));
+        assert_eq!(effects.synapse_gains.iter().map(|g| g.0).collect::<Vec<_>>(), (0..784).collect::<Vec<_>>());
+        (effects.conductance_scales[0].2, effects.synapse_gains[0].1)
+    };
+    assert_eq!(at(1.0), (0.0, 0.0), "awake: leak closed, reticular inhibition off");
+    assert_eq!(at(0.0), (1.0, 1.0), "asleep: both on");
+    assert_eq!(at(0.25), (0.75, 0.75));
+}
